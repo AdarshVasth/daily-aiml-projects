@@ -2,9 +2,10 @@ import datetime
 import json
 import os
 import re
+import time
 from pathlib import Path
 from google import genai
-from google.genai import types
+from google.genai import errors, types
 
 PROJECTS_DIR = Path("projects")
 
@@ -13,6 +14,43 @@ def get_existing_topics() -> list[str]:
     if not PROJECTS_DIR.exists():
         return []
     return sorted(p.name for p in PROJECTS_DIR.iterdir() if p.is_dir())
+
+
+def generate_with_retry(client: genai.Client, prompt: str, max_retries: int = 5):
+    for attempt in range(max_retries):
+        try:
+            return client.models.generate_content(
+                model="gemini-3.5-flash-lite",
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                    response_schema={
+                        "type": "OBJECT",
+                        "properties": {
+                            "folder_slug": {"type": "STRING"},
+                            "files": {
+                                "type": "ARRAY",
+                                "items": {
+                                    "type": "OBJECT",
+                                    "properties": {
+                                        "path": {"type": "STRING"},
+                                        "content": {"type": "STRING"},
+                                    },
+                                    "required": ["path", "content"],
+                                },
+                            },
+                        },
+                        "required": ["folder_slug", "files"],
+                    },
+                    temperature=0.8,
+                ),
+            )
+        except errors.ServerError as exc:
+            if attempt == max_retries - 1:
+                raise
+            wait_seconds = 15 * (attempt + 1)
+            print(f"Server busy ({exc}); retrying in {wait_seconds}s...")
+            time.sleep(wait_seconds)
 
 
 def main() -> None:
@@ -43,34 +81,9 @@ Include at minimum:
 4. "tests/test_main.py" with basic pytest unit tests
 """
 
-    response = client.models.generate_content(
-       model="gemini-3.5-flash-lite",
-        contents=prompt,
-        config=types.GenerateContentConfig(
-            response_mime_type="application/json",
-            response_schema={
-                "type": "OBJECT",
-                "properties": {
-                    "folder_slug": {"type": "STRING"},
-                    "files": {
-                        "type": "ARRAY",
-                        "items": {
-                            "type": "OBJECT",
-                            "properties": {
-                                "path": {"type": "STRING"},
-                                "content": {"type": "STRING"},
-                            },
-                            "required": ["path", "content"],
-                        },
-                    },
-                },
-                "required": ["folder_slug", "files"],
-            },
-            temperature=0.8,
-        ),
-    )
-
+    response = generate_with_retry(client, prompt)
     data = json.loads(response.text)
+
     today = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
     raw_slug = data["folder_slug"].lower()
     slug = re.sub(r"[^a-z0-9-]+", "-", raw_slug).strip("-")[:40] or "aiml-project"
