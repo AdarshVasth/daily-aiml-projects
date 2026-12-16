@@ -8,6 +8,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: daily-aiml-project
+  cancel-in-progress: false
+
 jobs:
   generate-and-push:
     runs-on: ubuntu-latest
@@ -37,5 +41,6 @@ jobs:
             echo "No changes to commit."
           else
             git commit -m "feat: add daily AI/ML project ($(date -u +%Y-%m-%d))"
+            git pull --rebase origin main
             git push
           fi
